@@ -1,0 +1,667 @@
+{
+  "name": "Content dispatcher",
+  "nodes": [
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "team": "YOUR_CLICKUP_TEAM_ID",
+        "events": [
+          "taskStatusUpdated"
+        ],
+        "filters": {}
+      },
+      "id": "aa5b2776-026c-5dbf-8892-a2fa558e570c",
+      "name": "Task status changed",
+      "type": "n8n-nodes-base.clickUpTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "url": "=https://api.clickup.com/api/v2/task/{{ $json.task_id }}?include_markdown_description=true",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "clickUpOAuth2Api",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "8eaefac7-484c-5f29-8428-5ce473bbec76",
+      "name": "Get task",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        220,
+        300
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "jsCode": "// Decide what this status change means. Anything else (e.g. moving to \"published\") is ignored.\nconst task = $input.first().json;\nconst trigger = $('Task status changed').first().json;\nconst change = (trigger.history_items || []).find(h => h.field === 'status');\nconst status = (change?.after?.status || task.status?.status || '').toLowerCase();\nconst tags = (task.tags || []).map(t => (t.name || '').toLowerCase());\n\n// The channel tag picks the format. No tag, no draft: the engine would refuse it anyway.\nif (!tags.some(t => ['blog', 'email', 'social'].includes(t))) return [];\n\nconst actions = { 'writing': 'draft', 'update required': 'draft', 'approved': 'approve', 'rejected': 'reject' };\nconst action = actions[status];\nif (!action) return [];\n\n// Reviewers give a rejection reason as a tag, e.g. \"reason:too-salesy\".\nconst reasonTag = tags.find(t => t.startsWith('reason:'));\nreturn [{ json: {\n  action,\n  task_id: task.id,\n  list_id: task.list?.id,\n  name: task.name,\n  tags,\n  // The Markdown description keeps the brief's **Field:** labels and bullets; plain text is the fallback.\n  description: task.markdown_description || task.description || task.text_content || '',\n  // One ID per status change, so a redelivered webhook never pays for a second draft.\n  event_id: change?.id ? `${task.id}:${change.id}` : null,\n  reason: reasonTag ? reasonTag.slice('reason:'.length) : null,\n} }];"
+      },
+      "id": "f65900ad-adae-56d7-9bbf-95fbd591e902",
+      "name": "Route by status",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "9a2eea0a-eba3-5e4e-b421-7b01e3b6e550",
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "draft",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "draft"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "d1",
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "draft",
+                    "operator": {
+                      "type": "string",
+                      "operation": "notEquals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "decision"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "0ee2ada3-5378-5622-b691-ffd0873fe168",
+      "name": "Draft or decision?",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        660,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://content-engine:8787/draft",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ task_id: $json.task_id, event_id: $json.event_id, name: $json.name, tags: $json.tags, description: $json.description }) }}",
+        "options": {
+          "timeout": 180000
+        }
+      },
+      "id": "26878f0f-4854-5ca0-afd7-09e168914cbd",
+      "name": "Request draft",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        900,
+        200
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "",
+          "name": "Content engine secret"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "sup1",
+              "leftValue": "={{ $json.superseded }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "7b9e2f3a-4c5d-6e7f-8a9b-0c1d2e3f4a5b",
+      "name": "Superseded?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1120,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "qa1",
+              "leftValue": "={{ $json.passed }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "70316060-c26d-5b9c-9535-8b9402bf4ed4",
+      "name": "QA passed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1340,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.clickup.com/api/v2/task/{{ $json.task_id }}/comment",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "clickUpOAuth2Api",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ comment_text: 'Draft ready for review (QA passed)\\n\\n' + $json.qa_text + '\\n\\n---\\n\\n' + $json.draft }) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "5faff251-d055-5b01-9d1b-3eb86743e65a",
+      "name": "Post draft for review",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1560,
+        100
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "method": "PUT",
+        "url": "=https://api.clickup.com/api/v2/task/{{ $('Request draft').item.json.task_id }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "clickUpOAuth2Api",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ status: \"in review\" }) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "11f2aeeb-c07f-5e71-9132-c91ca68789b7",
+      "name": "Move to In review",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1780,
+        100
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "#content-review",
+          "mode": "name"
+        },
+        "text": "=Draft ready for review: *{{ $('Request draft').item.json.title }}*\n{{ $('Request draft').item.json.qa_text.split('\\n')[0] }}",
+        "otherOptions": {}
+      },
+      "id": "6ef8da28-b062-55dc-aa8c-c8f299f31fee",
+      "name": "Notify: draft ready",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        2000,
+        100
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.clickup.com/api/v2/task/{{ $json.task_id }}/comment",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "clickUpOAuth2Api",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ comment_text: 'QA failed after one automatic repair. Fix these before review:\\n\\n' + $json.qa_text + '\\n\\n---\\n\\n' + $json.draft }) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "297d20be-603e-553a-8330-fa4cf39b58c8",
+      "name": "Post QA failures",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1560,
+        300
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "method": "PUT",
+        "url": "=https://api.clickup.com/api/v2/task/{{ $('Request draft').item.json.task_id }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "clickUpOAuth2Api",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ status: \"needs fix\" }) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "2796c886-3d4c-5607-945b-7338d1a64b89",
+      "name": "Move to Needs fix",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1780,
+        300
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "#content-review",
+          "mode": "name"
+        },
+        "text": "=QA failed: *{{ $('Request draft').item.json.title }}*\n```{{ $('Request draft').item.json.qa_text }}```",
+        "otherOptions": {}
+      },
+      "id": "747da2d9-a740-59f6-991a-1f3f66f626bf",
+      "name": "Notify: QA failed",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        2000,
+        300
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://content-engine:8787/decide",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ task_id: $json.task_id, decision: $json.action, reason: $json.reason || 'too-generic' }) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "71971793-8a92-5f21-bb83-c1ae77d5a366",
+      "name": "Record decision",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        900,
+        460
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "",
+          "name": "Content engine secret"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "rej1",
+              "leftValue": "={{ !!$json.replacement_brief }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "0c50e817-79d8-5b66-8b0b-aadbff37a3f2",
+      "name": "Rejected?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1120,
+        460
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.clickup.com/api/v2/list/{{ $('Route by status').item.json.list_id }}/task",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "clickUpOAuth2Api",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ name: $json.replacement_name, description: $json.replacement_brief, tags: $('Route by status').item.json.tags.filter(t => !t.startsWith('reason:')) }) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "5ba5528c-2b8b-503d-a4ac-e9e33134e451",
+      "name": "Create replacement task",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1340,
+        460
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Creating a task doesn't fire a status-change event, so draft the replacement straight away.\nconst original = $('Route by status').item.json;\nconst decision = $('Record decision').item.json;\nreturn { json: {\n  task_id: $json.id,\n  name: decision.replacement_name,\n  tags: original.tags.filter(t => !t.startsWith('reason:')),\n  description: decision.replacement_brief,\n  event_id: `${$json.id}:created`,\n} };"
+      },
+      "id": "e5522497-bc0f-5069-bc61-95075887952a",
+      "name": "Brief from new task",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1560,
+        460
+      ]
+    },
+    {
+      "parameters": {
+        "width": 760,
+        "height": 460,
+        "content": "## Content dispatcher\n\nMoves content-calendar tasks through the **ecommerce-content-engine** and back, so the team works only in the task board.\n\n**Writing / Update required** → the engine drafts from the task's brief, checks it, and the draft lands on the task as a comment.\n- QA passed → task moves to *In review*, Slack ping.\n- QA failed (after one automatic repair) → *Needs fix*, with the reasons.\n\nIf the task was edited while a draft was running, the older run comes back `superseded` and posts nothing — the newest draft's run is the one that lands on the task.\n\n**Approved** → the decision is logged.\n**Rejected** (add a tag like `reason:too-salesy`) → a `[REDO]` task is created with the reason in its brief and drafted immediately, so the next version takes a different approach.\n\n**Setup:** ClickUp OAuth2 credential, Slack credential, and a Header Auth credential named *Content engine secret* (name `X-Webhook-Secret`, value = `CONTENT_ENGINE_SECRET`). Replace `YOUR_CLICKUP_TEAM_ID` and the engine URL. Statuses used: writing, update required, in review, needs fix, approved, rejected."
+      },
+      "id": "1f6df0da-f9c1-5a40-bb77-c88849983240",
+      "name": "Workflow notes",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        -260
+      ]
+    }
+  ],
+  "connections": {
+    "Task status changed": {
+      "main": [
+        [
+          {
+            "node": "Get task",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get task": {
+      "main": [
+        [
+          {
+            "node": "Route by status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route by status": {
+      "main": [
+        [
+          {
+            "node": "Draft or decision?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Draft or decision?": {
+      "main": [
+        [
+          {
+            "node": "Request draft",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Record decision",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Request draft": {
+      "main": [
+        [
+          {
+            "node": "Superseded?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Superseded?": {
+      "main": [
+        [],
+        [
+          {
+            "node": "QA passed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "QA passed?": {
+      "main": [
+        [
+          {
+            "node": "Post draft for review",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Post QA failures",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Post draft for review": {
+      "main": [
+        [
+          {
+            "node": "Move to In review",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Move to In review": {
+      "main": [
+        [
+          {
+            "node": "Notify: draft ready",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Post QA failures": {
+      "main": [
+        [
+          {
+            "node": "Move to Needs fix",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Move to Needs fix": {
+      "main": [
+        [
+          {
+            "node": "Notify: QA failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record decision": {
+      "main": [
+        [
+          {
+            "node": "Rejected?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Rejected?": {
+      "main": [
+        [
+          {
+            "node": "Create replacement task",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create replacement task": {
+      "main": [
+        [
+          {
+            "node": "Brief from new task",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Brief from new task": {
+      "main": [
+        [
+          {
+            "node": "Request draft",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {}
+}

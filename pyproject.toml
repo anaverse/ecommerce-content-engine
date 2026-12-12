@@ -1,0 +1,10 @@
+[project]
+name = "ecommerce-content-engine"
+version = "0.1.0"
+description = "Grounded blog, email and social drafts for an online store, with a QA gate and a review queue."
+requires-python = ">=3.11"
+license = "MIT"
+dependencies = ["anthropic>=0.40"]
+
+[tool.setuptools]
+packages = ["engine"]

@@ -1,0 +1,44 @@
+# Everything store-specific lives here, so the code stays generic.
+# Copy to config.toml and edit; the engine falls back to this file.
+
+[store]
+name = "Example Store"
+url = "https://example-store.com"
+description = "an online store that ships across the US"
+author = "The Example Store team"
+voice = "Warm, knowledgeable and direct, like a friend who knows the products inside out."
+
+[models]
+draft = "claude-sonnet-5-5"
+
+[qa]
+# Openers that tell a reader the copy was written for nobody in particular.
+generic_openers = [
+  "as the seasons change",
+  "in today's fast-paced world",
+  "look no further",
+  "whether you're a beginner or a pro",
+  "spring is here",
+]
+
+# Claims the store can't make. Write one rule per promise your policies don't back.
+# A draft that matches any of these can't be approved until it is fixed.
+[[qa.forbidden]]
+id = "free-shipping"
+pattern = '\bfree\s+(shipping|delivery)\b|\bships?\s+free\b'
+why = "Shipping is a flat rate on every order; there is no free shipping."
+
+[[qa.forbidden]]
+id = "guarantee-length"
+pattern = '\b(lifetime|one[\s-]?year|1[\s-]?year)\s+(guarantee|warranty)\b'
+why = "The guarantee is 30 days."
+
+[[qa.forbidden]]
+id = "unverifiable-superlative"
+pattern = '\bbest\s+(\w+\s+){1,3}(in\s+the\s+world|on\s+the\s+market|ever\s+made)\b'
+why = "Superlatives nobody can verify read as hype and invite complaints."
+
+[[qa.forbidden]]
+id = "transactional-closer"
+pattern = 'thanks?\s+for\s+your\s+business|see\s+you\s+next\s+time|come\s+back\s+soon'
+why = "Close on what the customer gets out of it, not on the sale."
