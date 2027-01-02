@@ -3,14 +3,17 @@ from __future__ import annotations
 
 import json
 import socket
+import sys
 import tempfile
 import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 from engine import brief as briefs
-from engine import config, pipeline, prompts, qa, review_queue, seo
+from engine import config, llm, pipeline, prompts, qa, review_queue, seo
 from engine.data import load_products, load_reviews
 from engine import server
 from engine.server import authorize, handle
@@ -195,6 +198,74 @@ class PipelineTests(unittest.TestCase):
         b = briefs.parse("**Channel:** blog\n**Featured Products:**\n- Snow Boots\n", name="X")
         with self.assertRaises(ValueError):
             pipeline.run(CFG, b, PRODUCTS, REVIEWS, complete=lambda *a: self.fail("model should not be called"))
+
+
+# What an SDK reply looks like: a list of typed blocks, where a thinking block has no `.text`.
+THINKING = SimpleNamespace(type="thinking", thinking="", signature="sig")
+
+
+def text_block(text):
+    return SimpleNamespace(type="text", text=text)
+
+
+def fake_anthropic(create):
+    """Stand in for the SDK: `create` gets the request's keyword arguments and returns a reply."""
+    client = SimpleNamespace(messages=SimpleNamespace(create=create))
+    return mock.patch.dict(sys.modules, {"anthropic": SimpleNamespace(Anthropic=lambda: client)})
+
+
+def reply(*blocks, stop_reason="end_turn"):
+    return lambda **kw: SimpleNamespace(content=list(blocks), stop_reason=stop_reason)
+
+
+def thinks_first(answer, answer_tokens, thinking_tokens=3000):
+    """A model whose thinking uses up part of max_tokens before the answer starts."""
+    def create(**kw):
+        if kw["max_tokens"] < thinking_tokens + answer_tokens:
+            return SimpleNamespace(content=[THINKING], stop_reason="max_tokens")
+        return SimpleNamespace(content=[THINKING, text_block(answer)], stop_reason="end_turn")
+    return create
+
+
+class LlmTests(unittest.TestCase):
+    def setUp(self):
+        env = mock.patch.dict("os.environ", {"ANTHROPIC_API_KEY": "test"})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def test_plain_reply(self):
+        with fake_anthropic(reply(text_block("Hello."))):
+            self.assertEqual(llm.complete("m", "s", "u"), "Hello.")
+
+    def test_skips_thinking_and_joins_the_text_blocks(self):
+        with fake_anthropic(reply(THINKING, text_block("Hello "), text_block("there."))):
+            self.assertEqual(llm.complete("m", "s", "u"), "Hello there.")
+
+    def test_cut_off_reply_names_the_limit(self):
+        for blocks in ([THINKING], [THINKING, text_block("Half an ans")]):
+            with self.subTest(blocks=len(blocks)), fake_anthropic(reply(*blocks, stop_reason="max_tokens")):
+                with self.assertRaisesRegex(ValueError, "max_tokens"):
+                    llm.complete("m", "s", "u")
+
+    def test_refused_or_empty_reply_names_the_stop_reason(self):
+        for blocks, stop in (([], "refusal"), ([text_block("I can")], "refusal"), ([THINKING], "end_turn")):
+            with self.subTest(stop=stop, blocks=len(blocks)), fake_anthropic(reply(*blocks, stop_reason=stop)):
+                with self.assertRaisesRegex(ValueError, stop):
+                    llm.complete("m", "s", "u")
+
+    def test_limits_leave_room_for_thinking(self):
+        for name, answer_tokens in (("blog-weekend-packing", 6000), ("email-rain-ready", 3000), ("social-desk-setup", 1500)):
+            good = (SAMPLE / f"drafts/{name}.md").read_text()
+            with self.subTest(name), fake_anthropic(thinks_first(good, answer_tokens)):
+                result = pipeline.run(CFG, grounded(name)[0], PRODUCTS, REVIEWS)
+                self.assertTrue(result.report.passed)
+
+    def test_server_reports_a_cut_off_draft(self):
+        body = json.dumps({"description": (SAMPLE / "briefs/email-rain-ready.md").read_text()}).encode()
+        with tempfile.TemporaryDirectory() as tmp, fake_anthropic(reply(THINKING, stop_reason="max_tokens")):
+            code, payload = handle("/draft", body, "s", "s", handlers(CFG, PRODUCTS, REVIEWS, tmp))
+        self.assertEqual(code, 422)
+        self.assertIn("max_tokens", payload["error"])
 
 
 class QueueAndServerTests(unittest.TestCase):

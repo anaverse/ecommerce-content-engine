@@ -11,7 +11,8 @@ from .config import Config
 from .data import Product, Review
 
 Complete = Callable[[str, str, str, int], str]
-MAX_TOKENS = {"blog": 6000, "email": 3000, "social": 1500}
+# Room for the draft plus the model's thinking, which counts toward the same limit.
+MAX_TOKENS = {"blog": 16000, "email": 12000, "social": 10000}
 
 
 @dataclass
